@@ -1,0 +1,14 @@
+# Get these from https://my.telegram.org -> API development tools
+api_id = 123456
+api_hash = "0123456789abcdef0123456789abcdef"
+
+# Chat ids of groups/channels the account is a member of (run `tel3 groups` to list them).
+# Parts are spread round-robin across these.
+groups = [-1001234567890]
+
+# Max size of each compressed part (Telegram limit: 2000 MB, 4000 MB with Premium).
+part_size_mb = 1900
+zstd_level = 3
+
+# Holds the login session, index.json (id -> parts) and temporary parts.
+data_dir = "./data"
