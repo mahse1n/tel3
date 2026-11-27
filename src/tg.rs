@@ -4,6 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use grammers_client::media::Media;
 use grammers_client::message::InputMessage;
 use grammers_client::{Client, SenderPool, SignInError};
+use grammers_mtsender::ConnectionParams;
 use grammers_session::storages::SqliteSession;
 use grammers_session::types::PeerRef;
 use std::collections::HashMap;
@@ -26,13 +27,24 @@ fn prompt(msg: &str) -> Result<String> {
 }
 
 impl Tg {
-    pub async fn connect(session_path: &Path, api_id: i32, api_hash: &str, groups: &[i64]) -> Result<Self> {
+    pub async fn connect(
+        session_path: &Path,
+        api_id: i32,
+        api_hash: &str,
+        groups: &[i64],
+        proxy: Option<&str>,
+    ) -> Result<Self> {
         let session = Arc::new(
             SqliteSession::open(session_path)
                 .await
                 .map_err(|e| anyhow!("opening session: {e}"))?,
         );
-        let SenderPool { runner, handle, .. } = SenderPool::new(Arc::clone(&session), api_id);
+        let params = ConnectionParams { proxy_url: proxy.map(str::to_string), ..Default::default() };
+        if let Some(p) = proxy {
+            eprintln!("using proxy {p}");
+        }
+        let SenderPool { runner, handle, .. } =
+            SenderPool::with_configuration(Arc::clone(&session), api_id, params);
         let client = Client::new(handle);
         tokio::spawn(runner.run());
 

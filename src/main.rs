@@ -52,7 +52,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Groups => {
             // Connect without group validation, then list.
-            let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &[]).await?;
+            let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &[], cfg.proxy.as_deref()).await?;
             tg.list_dialogs().await
         }
     }
@@ -65,7 +65,7 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
     let size = std::fs::metadata(&path)?.len();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &cfg.groups).await?;
+    let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &cfg.groups, cfg.proxy.as_deref()).await?;
 
     let work = cfg.tmp_dir().join(&id);
     // Compression runs on a blocking thread; each finished part is sent through a channel of
@@ -108,7 +108,7 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
 async fn get(cfg: &Config, id: &str, output: Option<PathBuf>) -> Result<()> {
     let index = Index::open(&cfg.index_path())?;
     let entry = index.get(id).with_context(|| format!("no file with id {id}"))?.clone();
-    let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &cfg.groups).await?;
+    let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &cfg.groups, cfg.proxy.as_deref()).await?;
 
     let work = cfg.tmp_dir().join(format!("get-{id}"));
     std::fs::create_dir_all(&work)?;

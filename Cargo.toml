@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 grammers-client = "0.12"
 grammers-session = "0.12"
-grammers-mtsender = "0.12"
+grammers-mtsender = { version = "0.12", features = ["proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync"] }
 clap = { version = "4", features = ["derive"] }
 zstd = "0.13"

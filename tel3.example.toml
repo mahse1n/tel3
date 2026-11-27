@@ -12,3 +12,7 @@ zstd_level = 3
 
 # Holds the login session, index.json (id -> parts) and temporary parts.
 data_dir = "./data"
+
+# Optional SOCKS5 proxy (HTTP proxies are not supported by MTProto). Env TEL3_PROXY overrides.
+# In Docker use `--network host` so 127.0.0.1 means your machine.
+# proxy = "socks5://127.0.0.1:2080"
