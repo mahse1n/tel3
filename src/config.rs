@@ -31,14 +31,19 @@ impl Config {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", path.display()))?;
         let cfg: Config = toml::from_str(&raw).context("parsing config")?;
-        if cfg.groups.is_empty() {
-            bail!("config: `groups` must contain at least one chat id");
-        }
         if cfg.part_size_mb == 0 || cfg.part_size_mb > 2000 {
             bail!("config: part_size_mb must be in 1..=2000 (Telegram limit is 2 GB per file)");
         }
         std::fs::create_dir_all(&cfg.data_dir)?;
         Ok(cfg)
+    }
+
+    /// `store`/`get` need at least one group; `groups` (the helper) does not.
+    pub fn require_groups(&self) -> Result<()> {
+        if self.groups.is_empty() {
+            bail!("config: `groups` must contain at least one chat id (run `tel3 groups` to list them)");
+        }
+        Ok(())
     }
 
     pub fn part_size_bytes(&self) -> u64 {

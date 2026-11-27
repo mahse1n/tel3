@@ -42,8 +42,14 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = Config::load(&cli.config)?;
     match cli.cmd {
-        Cmd::Store { path } => store(&cfg, path).await,
-        Cmd::Get { id, output } => get(&cfg, &id, output).await,
+        Cmd::Store { path } => {
+            cfg.require_groups()?;
+            store(&cfg, path).await
+        }
+        Cmd::Get { id, output } => {
+            cfg.require_groups()?;
+            get(&cfg, &id, output).await
+        }
         Cmd::Groups => {
             // Connect without group validation, then list.
             let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &[]).await?;
