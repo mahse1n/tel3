@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.svg" alt="tel3" width="160">
+</p>
+
 # tel3
 
 Telegram as cold storage. Three commands:
