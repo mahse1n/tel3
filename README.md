@@ -4,11 +4,14 @@
 
 # tel3
 
-Telegram as cold storage. Three commands:
+Telegram as cold storage.
 
 ```
-tel3 store <file>          # prints an id
-tel3 get <id> [-o out]     # gives the file back
+tel3 store <file>          # prints an id. the path is the file name
+tel3 get <id|path> [-o out]
+tel3 ls                    # path, size, id
+tel3 rm <id|path>          # deletes the Telegram messages too
+tel3 serve                 # WebDAV on 127.0.0.1:8787 for rclone
 tel3 groups                # lists every account's chats, with ids
 tel3 groups --account a    # lists one account
 ```
@@ -54,6 +57,19 @@ proxy = "socks5://127.0.0.1:2080"
 
 or `-e TEL3_PROXY=socks5://...`. Use `--network host` in Docker so `127.0.0.1` is your machine.
 
+## rclone
+
+`tel3 serve` speaks WebDAV. One upload or download at a time.
+
+```sh
+tel3 serve
+rclone config   # type webdav, url http://127.0.0.1:8787/, vendor other
+rclone copy ./big.bin tel3: --transfers 1
+rclone copy tel3:big.bin ./out --transfers 1
+```
+
+A path is the file name, or whatever path rclone sends (`dir/big.bin`). Files stored before paths existed show up as `<id>/<name>`. Storing the same path again replaces that file. Empty folders are not saved.
+
 ## Responsibility
 
 tel3 is for storing your own files. It is not for abuse, spam, or anything illegal. If you use it that way, you alone are responsible. The author and contributors are not.
@@ -64,6 +80,7 @@ tel3 is for storing your own files. It is not for abuse, spam, or anything illeg
   Session files are the logins: `data/tel3.session` for a single account, `data/sessions/<name>.session` when you use `[[accounts]]`.
   Captions also carry id/part/sha256, so the index could be rebuilt from the chats.
 - An index written before multi-account treats every part as account `default`. Keep the single-account config, or name one account `default`, to read those files.
+- An index written before paths existed lists each file as `<id>/<name>`.
 - Disk usage while storing: about 2 parts at a time (one uploading, one being compressed).
   While getting: all compressed parts + output.
 - No encryption yet: Telegram cloud chats are not end-to-end encrypted.

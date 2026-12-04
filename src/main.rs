@@ -2,6 +2,7 @@ mod chunk;
 mod config;
 mod index;
 mod tg;
+mod webdav;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -25,14 +26,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Store this file. Prints its id.
+    /// Store this file. Prints its id. The path is the file name.
     Store { path: PathBuf },
-    /// Give me the file with this id.
+    /// Give me the file with this id or path.
     Get {
         id: String,
-        /// Output path (default: original file name in current dir)
+        /// Output path (default: the file name)
         #[arg(short, long)]
         output: Option<PathBuf>,
+    },
+    /// List stored files: path, size, id.
+    Ls,
+    /// Delete the file and its Telegram messages.
+    Rm { id: String },
+    /// WebDAV on 127.0.0.1:8787 for rclone. One transfer at a time.
+    Serve {
+        /// Listen address
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        addr: String,
     },
     /// Log in and list chat ids, to fill `groups` in the config.
     Groups {
@@ -54,6 +65,15 @@ async fn main() -> Result<()> {
         Cmd::Get { id, output } => {
             cfg.require_slots()?;
             get(&cfg, &id, output).await
+        }
+        Cmd::Ls => ls(&cfg),
+        Cmd::Rm { id } => {
+            cfg.require_slots()?;
+            rm(&cfg, &id).await
+        }
+        Cmd::Serve { addr } => {
+            cfg.require_slots()?;
+            webdav::serve(cfg, &addr).await
         }
         Cmd::Groups { account } => list_groups(&cfg, account.as_deref()).await,
     }
@@ -97,14 +117,19 @@ async fn list_groups(cfg: &Config, only: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn ls(cfg: &Config) -> Result<()> {
+    let index = Index::open(&cfg.index_path())?;
+    for e in index.list() {
+        println!("{}\t{}\t{}", e.location(), e.size, e.id);
+    }
+    Ok(())
+}
+
 async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
     if !path.is_file() {
         bail!("{} is not a file", path.display());
     }
-    let size = std::fs::metadata(&path)?.len();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let slots = cfg.slots();
     let names: Vec<String> = cfg
         .accounts
         .iter()
@@ -112,12 +137,26 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
         .map(|a| a.name.clone())
         .collect();
     let pool = connect_pool(cfg, &names).await?;
+    let id = store_file(cfg, &pool, &path, &name).await?;
+    println!("{id}");
+    Ok(())
+}
+
+pub(crate) async fn store_file(cfg: &Config, pool: &HashMap<String, Tg>, src: &std::path::Path, remote: &str) -> Result<String> {
+    let remote = index::normalize_path(remote)?;
+    if !src.is_file() {
+        bail!("{} is not a file", src.display());
+    }
+    let size = std::fs::metadata(src)?.len();
+    let name = remote.rsplit('/').next().unwrap_or(&remote).to_string();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let slots = cfg.slots();
 
     let work = cfg.tmp_dir().join(&id);
     // Compression runs on a blocking thread; each finished part is sent through a channel of
     // capacity 1, so at most ~2 parts exist on disk at once (one uploading, one being written).
     let (tx, mut rx) = tokio::sync::mpsc::channel::<chunk::LocalPart>(1);
-    let (input, dir, prefix, part_size, level) = (path.clone(), work.clone(), id.clone(), cfg.part_size_bytes(), cfg.zstd_level);
+    let (input, dir, prefix, part_size, level) = (src.to_path_buf(), work.clone(), id.clone(), cfg.part_size_bytes(), cfg.zstd_level);
     let producer = tokio::task::spawn_blocking(move || {
         chunk::compress_split(&input, &dir, &prefix, part_size, level, |p| {
             tx.blocking_send(p).map_err(|_| anyhow::anyhow!("uploader stopped"))
@@ -153,15 +192,20 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
     produced?;
 
     let created_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let mut index = Index::open(&cfg.index_path())?;
-    index.insert(FileEntry { id: id.clone(), name, size, created_unix, parts })?;
-    println!("{id}");
-    Ok(())
+    let removed = {
+        let mut index = Index::open(&cfg.index_path())?;
+        index.insert(FileEntry { id: id.clone(), name, path: remote, size, created_unix, parts })?
+    };
+    for old in removed {
+        eprintln!("replacing {}", old.location());
+        delete_messages(pool, &old).await;
+    }
+    Ok(id)
 }
 
 async fn get(cfg: &Config, id: &str, output: Option<PathBuf>) -> Result<()> {
     let index = Index::open(&cfg.index_path())?;
-    let entry = index.get(id).with_context(|| format!("no file with id {id}"))?.clone();
+    let entry = index.resolve(id).with_context(|| format!("no file {id}"))?.clone();
     let mut names = Vec::new();
     for p in &entry.parts {
         cfg.account(&p.account)
@@ -171,8 +215,30 @@ async fn get(cfg: &Config, id: &str, output: Option<PathBuf>) -> Result<()> {
         }
     }
     let pool = connect_pool(cfg, &names).await?;
+    let out = output.unwrap_or_else(|| PathBuf::from(&entry.name));
+    fetch_entry(cfg, &pool, &entry.id, &out).await?;
+    println!("{}", out.display());
+    Ok(())
+}
 
-    let work = cfg.tmp_dir().join(format!("get-{id}"));
+async fn rm(cfg: &Config, id: &str) -> Result<()> {
+    let index = Index::open(&cfg.index_path())?;
+    let entry = index.resolve(id).with_context(|| format!("no file {id}"))?.clone();
+    let mut names = Vec::new();
+    for p in &entry.parts {
+        if !names.iter().any(|n| n == &p.account) {
+            names.push(p.account.clone());
+        }
+    }
+    let pool = connect_pool(cfg, &names).await?;
+    remove_file(cfg, &pool, &entry.id).await
+}
+
+pub(crate) async fn fetch_entry(cfg: &Config, pool: &HashMap<String, Tg>, key: &str, output: &std::path::Path) -> Result<()> {
+    let index = Index::open(&cfg.index_path())?;
+    let entry = index.resolve(key).with_context(|| format!("no file {key}"))?.clone();
+
+    let work = cfg.tmp_dir().join(format!("get-{}", entry.id));
     std::fs::create_dir_all(&work)?;
     let mut local = Vec::new();
     for p in &entry.parts {
@@ -189,9 +255,8 @@ async fn get(cfg: &Config, id: &str, output: Option<PathBuf>) -> Result<()> {
         local.push((dest, p.sha256.clone()));
     }
 
-    let out = output.unwrap_or_else(|| PathBuf::from(&entry.name));
     let res = tokio::task::spawn_blocking({
-        let out = out.clone();
+        let out = output.to_path_buf();
         move || chunk::join_decompress(&local, &out)
     })
     .await?;
@@ -200,6 +265,30 @@ async fn get(cfg: &Config, id: &str, output: Option<PathBuf>) -> Result<()> {
     if n != entry.size {
         bail!("size mismatch: expected {}, got {n}", entry.size);
     }
-    println!("{}", out.display());
     Ok(())
+}
+
+pub(crate) async fn remove_file(cfg: &Config, pool: &HashMap<String, Tg>, key: &str) -> Result<()> {
+    let index = Index::open(&cfg.index_path())?;
+    let entry = index.resolve(key).with_context(|| format!("no file {key}"))?.clone();
+    delete_messages(pool, &entry).await;
+    let mut index = Index::open(&cfg.index_path())?;
+    index.remove(&entry.id)?;
+    Ok(())
+}
+
+async fn delete_messages(pool: &HashMap<String, Tg>, entry: &FileEntry) {
+    let mut groups: std::collections::BTreeMap<(String, i64), Vec<i32>> = Default::default();
+    for p in &entry.parts {
+        groups.entry((p.account.clone(), p.chat_id)).or_default().push(p.msg_id);
+    }
+    for ((account, chat_id), ids) in groups {
+        let Some(tg) = pool.get(&account) else {
+            eprintln!("warning: account {account} is not connected; left messages {ids:?} in {chat_id}");
+            continue;
+        };
+        if let Err(e) = tg.delete(chat_id, &ids).await {
+            eprintln!("warning: delete {ids:?} in {chat_id}: {e:#}");
+        }
+    }
 }

@@ -12,6 +12,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct Tg {
     pub client: Client,
     /// Bot-API chat id -> peer reference (with access hash) for configured groups.
@@ -124,6 +125,16 @@ impl Tg {
             .ok_or_else(|| anyhow!("message {msg_id} in chat {chat_id} not found (deleted?)"))?;
         let media: Media = msg.media().ok_or_else(|| anyhow!("message {msg_id} has no file"))?;
         self.client.download_media(&media, dest).await.context("downloading part")?;
+        Ok(())
+    }
+
+    /// Delete messages in one chat. Missing messages come back as an error from Telegram.
+    pub async fn delete(&self, chat_id: i64, msg_ids: &[i32]) -> Result<()> {
+        if msg_ids.is_empty() {
+            return Ok(());
+        }
+        let peer = self.peer(chat_id)?;
+        self.client.delete_messages(peer, msg_ids).await.context("deleting messages")?;
         Ok(())
     }
 }

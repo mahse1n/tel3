@@ -11,7 +11,7 @@ pub struct Account {
     pub session_path: PathBuf,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub api_id: i32,
     pub api_hash: String,
