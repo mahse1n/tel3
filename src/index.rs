@@ -8,11 +8,18 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PartEntry {
+    /// Account name from config. Missing in old index files, which means `default`.
+    #[serde(default = "default_account")]
+    pub account: String,
     pub idx: u32,
     pub chat_id: i64,
     pub msg_id: i32,
     pub size: u64,
     pub sha256: String,
+}
+
+fn default_account() -> String {
+    "default".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -74,10 +81,30 @@ mod tests {
             name: "f.bin".into(),
             size: 10,
             created_unix: 1,
-            parts: vec![PartEntry { idx: 0, chat_id: -100, msg_id: 5, size: 7, sha256: "x".into() }],
+            parts: vec![PartEntry {
+                account: "a".into(),
+                idx: 0,
+                chat_id: -100,
+                msg_id: 5,
+                size: 7,
+                sha256: "x".into(),
+            }],
         };
         idx.insert(e.clone()).unwrap();
         let idx2 = Index::open(&p).unwrap();
         assert_eq!(idx2.get("abc"), Some(&e));
+    }
+
+    #[test]
+    fn old_index_without_account_is_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("index.json");
+        std::fs::write(
+            &p,
+            r#"{"files":{"abc":{"id":"abc","name":"f.bin","size":10,"created_unix":1,"parts":[{"idx":0,"chat_id":-100,"msg_id":5,"size":7,"sha256":"x"}]}}}"#,
+        )
+        .unwrap();
+        let idx = Index::open(&p).unwrap();
+        assert_eq!(idx.get("abc").unwrap().parts[0].account, "default");
     }
 }

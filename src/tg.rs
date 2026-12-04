@@ -82,12 +82,12 @@ impl Tg {
         Ok(Self { client, peers })
     }
 
-    /// Print all chats (id + name) the account can see. Helper to fill `groups` in config.
-    pub async fn list_dialogs(&self) -> Result<()> {
+    /// Print all chats (account, id, name) this login can see. Helper to fill `groups`.
+    pub async fn list_dialogs(&self, account: &str) -> Result<()> {
         let mut dialogs = self.client.iter_dialogs();
         while let Some(d) = dialogs.next().await? {
             let id = d.peer_id().bot_api_dialog_id().unwrap_or_default();
-            println!("{id:>16}  {}", d.peer().name().unwrap_or("<unnamed>"));
+            println!("{account:<16} {id:>16}  {}", d.peer().name().unwrap_or("<unnamed>"));
         }
         Ok(())
     }

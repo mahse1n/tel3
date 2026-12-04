@@ -5,6 +5,7 @@ mod tg;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,8 +34,12 @@ enum Cmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// (helper) Log in and list chat ids, to fill `groups` in the config.
-    Groups,
+    /// Log in and list chat ids, to fill `groups` in the config.
+    Groups {
+        /// Only this account. Default: every account, one login after another.
+        #[arg(long)]
+        account: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -43,19 +48,53 @@ async fn main() -> Result<()> {
     let cfg = Config::load(&cli.config)?;
     match cli.cmd {
         Cmd::Store { path } => {
-            cfg.require_groups()?;
+            cfg.require_slots()?;
             store(&cfg, path).await
         }
         Cmd::Get { id, output } => {
-            cfg.require_groups()?;
+            cfg.require_slots()?;
             get(&cfg, &id, output).await
         }
-        Cmd::Groups => {
-            // Connect without group validation, then list.
-            let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &[], cfg.proxy.as_deref()).await?;
-            tg.list_dialogs().await
-        }
+        Cmd::Groups { account } => list_groups(&cfg, account.as_deref()).await,
     }
+}
+
+/// Connect the named accounts with their configured groups, so uploads and downloads can resolve peers.
+async fn connect_pool(cfg: &Config, names: &[String]) -> Result<HashMap<String, Tg>> {
+    let mut pool = HashMap::new();
+    for name in names {
+        let account = cfg.account(name)?;
+        let tg = Tg::connect(
+            &account.session_path,
+            cfg.api_id,
+            &cfg.api_hash,
+            &account.groups,
+            cfg.proxy.as_deref(),
+        )
+        .await?;
+        pool.insert(account.name.clone(), tg);
+    }
+    Ok(pool)
+}
+
+async fn list_groups(cfg: &Config, only: Option<&str>) -> Result<()> {
+    let accounts: Vec<_> = match only {
+        Some(name) => vec![cfg.account(name)?],
+        None => cfg.accounts.iter().collect(),
+    };
+    for account in accounts {
+        // Empty group list: login and print chats without requiring `groups` to be filled in yet.
+        let tg = Tg::connect(
+            &account.session_path,
+            cfg.api_id,
+            &cfg.api_hash,
+            &[],
+            cfg.proxy.as_deref(),
+        )
+        .await?;
+        tg.list_dialogs(&account.name).await?;
+    }
+    Ok(())
 }
 
 async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
@@ -65,7 +104,14 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
     let size = std::fs::metadata(&path)?.len();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &cfg.groups, cfg.proxy.as_deref()).await?;
+    let slots = cfg.slots();
+    let names: Vec<String> = cfg
+        .accounts
+        .iter()
+        .filter(|a| !a.groups.is_empty())
+        .map(|a| a.name.clone())
+        .collect();
+    let pool = connect_pool(cfg, &names).await?;
 
     let work = cfg.tmp_dir().join(&id);
     // Compression runs on a blocking thread; each finished part is sent through a channel of
@@ -81,13 +127,21 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
     let mut parts = Vec::new();
     let upload_result: Result<()> = async {
         while let Some(p) = rx.recv().await {
-            let chat_id = cfg.groups[p.idx as usize % cfg.groups.len()];
+            let (account, chat_id) = &slots[p.idx as usize % slots.len()];
             // Total is unknown while streaming, so the caption carries the index; the index file holds the count.
             let caption = format!("tel3:{id}:{}:{}\nname: {name}", p.idx, p.sha256);
-            eprintln!("uploading part {} ({} MB) -> {chat_id}", p.idx, p.size / 1024 / 1024);
-            let msg_id = tg.upload(chat_id, &p.path, &caption).await?;
+            eprintln!("uploading part {} ({} MB) -> {account} {chat_id}", p.idx, p.size / 1024 / 1024);
+            let tg = pool.get(account).with_context(|| format!("account {account} is not connected"))?;
+            let msg_id = tg.upload(*chat_id, &p.path, &caption).await?;
             std::fs::remove_file(&p.path).ok();
-            parts.push(PartEntry { idx: p.idx, chat_id, msg_id, size: p.size, sha256: p.sha256 });
+            parts.push(PartEntry {
+                account: account.clone(),
+                idx: p.idx,
+                chat_id: *chat_id,
+                msg_id,
+                size: p.size,
+                sha256: p.sha256,
+            });
         }
         Ok(())
     }
@@ -108,14 +162,29 @@ async fn store(cfg: &Config, path: PathBuf) -> Result<()> {
 async fn get(cfg: &Config, id: &str, output: Option<PathBuf>) -> Result<()> {
     let index = Index::open(&cfg.index_path())?;
     let entry = index.get(id).with_context(|| format!("no file with id {id}"))?.clone();
-    let tg = Tg::connect(&cfg.session_path(), cfg.api_id, &cfg.api_hash, &cfg.groups, cfg.proxy.as_deref()).await?;
+    let mut names = Vec::new();
+    for p in &entry.parts {
+        cfg.account(&p.account)
+            .with_context(|| format!("part {} is on account {}, which is not in config", p.idx, p.account))?;
+        if !names.iter().any(|n: &String| n == &p.account) {
+            names.push(p.account.clone());
+        }
+    }
+    let pool = connect_pool(cfg, &names).await?;
 
     let work = cfg.tmp_dir().join(format!("get-{id}"));
     std::fs::create_dir_all(&work)?;
     let mut local = Vec::new();
     for p in &entry.parts {
         let dest = work.join(format!("part{:04}", p.idx));
-        eprintln!("downloading part {}/{} ({} MB)", p.idx + 1, entry.parts.len(), p.size / 1024 / 1024);
+        eprintln!(
+            "downloading part {}/{} ({} MB) from {}",
+            p.idx + 1,
+            entry.parts.len(),
+            p.size / 1024 / 1024,
+            p.account
+        );
+        let tg = pool.get(&p.account).with_context(|| format!("account {} is not connected", p.account))?;
         tg.download(p.chat_id, p.msg_id, &dest).await?;
         local.push((dest, p.sha256.clone()));
     }

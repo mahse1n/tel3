@@ -1,16 +1,27 @@
-# Get these from https://my.telegram.org -> API development tools
+# Get these from https://my.telegram.org -> API development tools.
+# One api_id is the app. Every account below logs in with it.
 api_id = 123456
 api_hash = "0123456789abcdef0123456789abcdef"
 
-# Chat ids of groups/channels the account is a member of (run `tel3 groups` to list them).
-# Parts are spread round-robin across these.
+# One Telegram login per [[accounts]] entry. Parts are spread round-robin
+# across every group of every account. Session file: data/sessions/<name>.session
+# Omit [[accounts]] and set `groups` instead for a single account
+# (session file: data/tel3.session, account name "default").
+
+[[accounts]]
+name = "a"
 groups = [-1001234567890]
 
+[[accounts]]
+name = "b"
+groups = [-1001234567891]
+
 # Max size of each compressed part (Telegram limit: 2000 MB, 4000 MB with Premium).
+# Keep this at 2000 or below if any account is not Premium.
 part_size_mb = 1900
 zstd_level = 3
 
-# Holds the login session, index.json (id -> parts) and temporary parts.
+# Holds the login sessions, index.json (id -> parts) and temporary parts.
 data_dir = "./data"
 
 # Optional SOCKS5 proxy (HTTP proxies are not supported by MTProto). Env TEL3_PROXY overrides.
